@@ -4,6 +4,9 @@ blueprint:
     Автоматично вмикає освітлення при виявленні руху
     або присутності людини.
 
+    Підтримує дротові датчики через xDI-16 та X-PORT DI,
+    зокрема в режимі DI NPN/COM, а також Zigbee-датчики.
+
     Коли датчик перестає фіксувати рух або присутність,
     освітлення вимикається після заданої затримки.
 
@@ -14,24 +17,20 @@ blueprint:
 
   input:
     motion_sensor:
-      name: "Датчик руху / присутності"
+      name: "Датчик руху або дискретний вхід"
       description: >
-        Оберіть датчик руху або присутності.
+        Оберіть сутність датчика руху чи присутності або вхід xDI-16 чи X-PORT DI,
+        до якого підключено датчик.
       selector:
         entity:
           filter:
             - domain: binary_sensor
-              device_class: motion
-            - domain: binary_sensor
-              device_class: occupancy
-            - domain: binary_sensor
-              device_class: presence
 
     active_state:
       name: "Активний стан датчика"
       description: >
-        Стан датчика, який означає виявлення
-        руху або присутності.
+        Виберіть стан, який сутність показує під час руху або присутності.
+        Для дротового датчика перевірте, чи вхід переходить в on або off.
       default: "on"
       selector:
         select:
@@ -64,41 +63,33 @@ blueprint:
 
 variables:
   active_state: !input active_state
-  target_light: !input target_light
 
 triggers:
   - trigger: state
     entity_id: !input motion_sensor
-    to: !input active_state
-    id: "motion_detected"
-
-  - trigger: state
-    entity_id: !input motion_sensor
-    from: !input active_state
-    id: "motion_cleared"
+    to:
+      - "on"
+      - "off"
 
 actions:
-  - choose:
-      - conditions:
-          - condition: trigger
-            id: "motion_detected"
-        sequence:
-          - action: homeassistant.turn_on
-            target:
-              entity_id: !input target_light
+  - condition: template
+    value_template: "{{ trigger.to_state is defined }}"
 
-      - conditions:
-          - condition: trigger
-            id: "motion_cleared"
-        sequence:
-          - delay: !input off_delay
+  - if:
+      - condition: template
+        value_template: "{{ trigger.to_state.state == active_state }}"
+    then:
+      - action: homeassistant.turn_on
+        target:
+          entity_id: !input target_light
+    else:
+      - delay: !input off_delay
 
-          - condition: template
-            value_template: >
-              {{ states(trigger.entity_id) != active_state }}
+      - condition: template
+        value_template: "{{ is_state(trigger.entity_id, trigger.to_state.state) }}"
 
-          - action: homeassistant.turn_off
-            target:
-              entity_id: !input target_light
+      - action: homeassistant.turn_off
+        target:
+          entity_id: !input target_light
 
 mode: restart
