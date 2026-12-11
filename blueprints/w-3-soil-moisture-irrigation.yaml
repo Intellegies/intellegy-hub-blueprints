@@ -1,0 +1,154 @@
+blueprint:
+  name: "IntellegyHub — W-3 — Полив за вологістю ґрунту"
+  description: >
+    Поливає короткими циклами з паузами після переходу датчика зі стану
+    «волого» у стан «сухо». Зупиняє полив при зволоженні, втраті показів
+    або після заданої кількості циклів. Для насоса потрібне незалежне
+    обмеження часу роботи на випадок переривання автоматизації.
+  domain: automation
+
+  input:
+    soil_sensor:
+      name: "Датчик вологості"
+      description: "Оберіть вхід xDI-16 або X-PORT DI, до якого підключений датчик."
+      selector:
+        entity:
+          filter:
+            - domain: binary_sensor
+
+    dry_state:
+      name: "Стан сухого ґрунту"
+      default: "off"
+      selector:
+        select:
+          options:
+            - label: "Увімкнено (on)"
+              value: "on"
+            - label: "Вимкнено (off)"
+              value: "off"
+
+    pump:
+      name: "Насос"
+      description: "Оберіть реле насоса. Стан on має відповідати роботі насоса."
+      selector:
+        entity:
+          filter:
+            - domain: switch
+
+    watering_seconds:
+      name: "Тривалість поливу"
+      description: "Максимальний час роботи насоса за один цикл."
+      default: 1
+      selector:
+        number:
+          min: 1
+          step: 1
+          unit_of_measurement: "с"
+          mode: box
+
+    soaking_seconds:
+      name: "Пауза між циклами"
+      description: "Час для поглинання води ґрунтом."
+      default: 60
+      selector:
+        number:
+          min: 1
+          step: 1
+          unit_of_measurement: "с"
+          mode: box
+
+    max_cycles:
+      name: "Максимальна кількість циклів"
+      default: 3
+      selector:
+        number:
+          min: 1
+          step: 1
+          mode: box
+
+variables:
+  soil_sensor: !input soil_sensor
+  dry_state: !input dry_state
+  pump: !input pump
+  max_cycles: !input max_cycles
+
+triggers:
+  - trigger: state
+    entity_id: !input soil_sensor
+    from:
+      - "on"
+      - "off"
+    to: !input dry_state
+    id: soil_dried
+
+  - trigger: homeassistant
+    event: start
+    id: stop_pump
+
+  - trigger: state
+    entity_id: !input pump
+    from:
+      - "unknown"
+      - "unavailable"
+    to: "on"
+    id: stop_pump
+
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: stop_pump
+          - condition: state
+            entity_id: !input pump
+            state: "on"
+        sequence:
+          - action: switch.turn_off
+            target:
+              entity_id: !input pump
+
+      - conditions:
+          - condition: trigger
+            id: soil_dried
+        sequence:
+          - repeat:
+              while:
+                - condition: template
+                  value_template: >
+                    {{ repeat.index <= max_cycles and is_state(soil_sensor, dry_state)
+                       and is_state(pump, 'off') }}
+              sequence:
+                - action: switch.turn_on
+                  target:
+                    entity_id: !input pump
+                  continue_on_error: true
+
+                - wait_template: "{{ not is_state(soil_sensor, dry_state) or not has_value(pump) }}"
+                  timeout:
+                    seconds: !input watering_seconds
+
+                - action: switch.turn_off
+                  target:
+                    entity_id: !input pump
+
+                - if:
+                    - condition: template
+                      value_template: "{{ wait.completed }}"
+                  then:
+                    - stop: "Датчик більше не підтверджує сухий ґрунт або втрачено зв’язок із насосом."
+
+                - if:
+                    - condition: template
+                      value_template: "{{ repeat.index < max_cycles }}"
+                  then:
+                    - wait_template: "{{ not is_state(soil_sensor, dry_state) or not has_value(pump) }}"
+                      timeout:
+                        seconds: !input soaking_seconds
+
+                    - if:
+                        - condition: template
+                          value_template: "{{ wait.completed }}"
+                      then:
+                        - stop: "Датчик більше не підтверджує сухий ґрунт або втрачено зв’язок із насосом."
+
+mode: single
+max_exceeded: silent
