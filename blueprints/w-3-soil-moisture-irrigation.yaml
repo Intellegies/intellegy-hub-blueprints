@@ -2,6 +2,7 @@ blueprint:
   name: "IntellegyHub — W-3 — Полив за вологістю ґрунту"
   description: >
     Поливає короткими циклами з паузами після підтвердження сухого ґрунту.
+    Якщо під час увімкнення автоматизації ґрунт уже сухий, відлік починається одразу.
     Короткі перемикання входу не запускають насос. Полив припиняється при
     зволоженні, втраті показів або після заданої кількості циклів.
     Для насоса потрібне незалежне
@@ -95,6 +96,12 @@ triggers:
       seconds: !input dry_confirmation_seconds
     id: soil_dried
 
+  - trigger: event
+    event_type: state_changed
+    event_data:
+      entity_id: "{{ this.entity_id | default('') }}"
+    id: enabled
+
   - trigger: homeassistant
     event: start
     id: stop_pump
@@ -106,6 +113,18 @@ triggers:
       - "unavailable"
     to: "on"
     id: stop_pump
+
+# Відсіюємо зміни атрибутів автоматизації до запуску дій.
+conditions:
+  - condition: template
+    value_template: >
+      {{ trigger.id != 'enabled' or
+         (trigger.event.data.old_state is not none
+          and trigger.event.data.old_state.state == 'off'
+          and trigger.event.data.new_state is not none
+          and trigger.event.data.new_state.state == 'on'
+          and is_state(soil_sensor, dry_state)
+          and is_state(pump, 'off')) }}
 
 actions:
   - choose:
@@ -122,8 +141,20 @@ actions:
 
       - conditions:
           - condition: trigger
-            id: soil_dried
+            id:
+              - soil_dried
+              - enabled
         sequence:
+          - if:
+              - condition: trigger
+                id: enabled
+            then:
+              - wait_template: "{{ not is_state(soil_sensor, dry_state) or not is_state(pump, 'off') }}"
+                timeout:
+                  seconds: !input dry_confirmation_seconds
+              - condition: template
+                value_template: "{{ not wait.completed }}"
+
           - repeat:
               while:
                 - condition: template
